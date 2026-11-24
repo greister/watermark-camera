@@ -38,8 +38,42 @@ except ImportError:
 from .core import (
     EXTS, OUT_DIR, STYLES, POSITIONS, TEMPLATES, GPS_FORMATS,
     read_exif_info, render_watermark, ThumbnailCache,
-    load_places, save_places,
+    load_places, save_places, default_places_path,
 )
+from .geo import coord_to_place, is_available as geo_available
+
+try:
+    import json
+except ImportError:
+    json = None
+
+
+def _settings_path():
+    import os
+    import sys
+    if hasattr(sys, "frozen"):
+        return os.path.join(os.path.dirname(sys.executable), "watermark_settings.json")
+    import os
+    return os.path.join(os.path.expanduser("~"), ".watermark_camera_settings.json")
+
+
+def load_settings():
+    """读取上次的界面设置（模板/配色/位置/经纬度格式/字号/输出目录）。"""
+    try:
+        with open(_settings_path(), "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_settings(d):
+    try:
+        tmp = _settings_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, _settings_path())
+    except Exception:
+        pass  # 设置保存失败不影响主流程
 
 
 def _normkey(path):
@@ -81,6 +115,38 @@ class WatermarkApp(QMainWindow):
         self.preview_timer.setSingleShot(True)
         self.preview_timer.timeout.connect(self.refresh_preview)
         self.build_ui()
+        self.restore_settings()
+
+    def restore_settings(self):
+        """启动时恢复上次的模板/配色/位置/经纬度格式/字号。"""
+        s = load_settings()
+        try:
+            if s.get("tpl") in TEMPLATES:
+                self.cb_tpl.setCurrentText(s["tpl"])
+            if s.get("style") in STYLES:
+                self.cb_style.setCurrentText(s["style"])
+            if s.get("pos") in POSITIONS:
+                self.cb_pos.setCurrentText(s["pos"])
+            if s.get("gps_fmt") in GPS_FORMATS:
+                self.cb_gps.setCurrentText(s["gps_fmt"])
+            if isinstance(s.get("size"), int):
+                self.sp_size.setValue(max(16, min(96, s["size"])))
+        except Exception:
+            pass
+
+    def persist_settings(self):
+        """记住当前界面设置（关窗/烧录时调用）。"""
+        save_settings({
+            "tpl": self.cb_tpl.currentText(),
+            "style": self.cb_style.currentText(),
+            "pos": self.cb_pos.currentText(),
+            "gps_fmt": self.cb_gps.currentText(),
+            "size": self.sp_size.value(),
+        })
+
+    def closeEvent(self, event):
+        self.persist_settings()
+        super().closeEvent(event)
 
     def build_ui(self):
         central = QWidget()
@@ -146,7 +212,20 @@ class WatermarkApp(QMainWindow):
             b.clicked.connect(lambda _, e=edit: self.apply_all(e))
             form.addWidget(b, i, 2)
         # 常用地址：下拉引用 + 存为常用（地点+坐标成对保存、成对引用）
-        form.addWidget(QLabel("常用地址"), 3, 0)
+        form.addWidget(QLabel("经纬度"), 3, 0)
+        geo_row = QHBoxLayout()
+        self.btn_geo = QPushButton("坐标→地名")
+        self.btn_geo.setToolTip("用当前经纬度离线反查省/市/区县名（全国 2891 区县，无需联网）")
+        self.btn_geo.setEnabled(geo_available())
+        self.btn_geo.clicked.connect(self.fill_place_from_gps)
+        geo_row.addWidget(self.btn_geo)
+        self.chk_auto_geo = QCheckBox("导入时自动")
+        self.chk_auto_geo.setToolTip("导入照片后：地点为空且经纬度有效时，自动反查地名填入")
+        geo_row.addWidget(self.chk_auto_geo)
+        geo_row.addStretch(1)
+        form.addLayout(geo_row, 3, 1, 1, 2)
+        # 常用地址：下拉引用 + 存为常用（地点+坐标成对保存、成对引用）
+        form.addWidget(QLabel("常用地址"), 4, 0)
         place_row = QHBoxLayout()
         self.cb_places = QComboBox()
         self.reload_places()
@@ -158,7 +237,7 @@ class WatermarkApp(QMainWindow):
         self.btn_place_del = QPushButton("删除")
         self.btn_place_del.clicked.connect(self.delete_place)
         place_row.addWidget(self.btn_place_del)
-        form.addLayout(place_row, 3, 1, 1, 2)
+        form.addLayout(place_row, 4, 1, 1, 2)
         rv.addWidget(gb)
 
         gs = QGroupBox("水印样式（模仿水印相机 App）")
@@ -351,6 +430,34 @@ class WatermarkApp(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self, "无法打开", "打开失败：%s" % e)
 
+    # ---- 坐标→地名（离线） ----
+    def fill_place_from_gps(self):
+        """把当前经纬度反查成省/市/区县，填入地点框（可再手动改）。"""
+        gps = self.ed_gps.text().strip()
+        if not gps:
+            QMessageBox.information(self, "提示", "当前经纬度为空，无法反查地名。")
+            return
+        place = coord_to_place(gps)
+        if not place:
+            QMessageBox.information(self, "未找到",
+                                    "这个经纬度不在地名库范围内（境外/海域，或坐标无效）。")
+            return
+        self.ed_place.setText(place)
+        self.lbl_status.setText("已反查地名：%s" % place)
+
+    def _auto_geo(self, r):
+        """导入时：地点空 + 坐标有效 → 自动反查填入。"""
+        if not self.chk_auto_geo.isChecked():
+            return
+        if r["place"] or not r["gps"]:
+            return
+        try:
+            place = coord_to_place(r["gps"])
+            if place:
+                r["place"] = place
+        except Exception:
+            pass  # 反查失败不影响导入
+
     def add_paths(self, paths):
         if self._burning:  # 烧录期间禁止任何导入（防止遍历时数据被改）
             return 0
@@ -362,7 +469,9 @@ class WatermarkApp(QMainWindow):
                 continue
             self._keys[k] = p
             dt, gps, place, exif = read_exif_info(p)
-            self.records[p] = dict(dt=dt, gps=gps, place=place, exif=exif)
+            r = dict(dt=dt, gps=gps, place=place, exif=exif)
+            self._auto_geo(r)  # 可选：自动坐标→地名
+            self.records[p] = r
             it = QListWidgetItem(os.path.basename(p))
             it.setData(Qt.UserRole, p)
             self.list_widget.addItem(it)
@@ -634,6 +743,7 @@ class WatermarkApp(QMainWindow):
             QApplication.restoreOverrideCursor()
 
         self.refresh_preview()
+        self.persist_settings()  # 烧录完成顺手记住本次设置
         detail = "成功烧录 %d 张，失败 %d 张。\n\n输出文件夹：\n%s\n\n原图未改动。" % (ok, fail, out_dir)
         if errors:
             detail += "\n\n失败明细：\n" + "\n".join(errors[:10])
