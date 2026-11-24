@@ -12,7 +12,7 @@ try:
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
         QPushButton, QLabel, QLineEdit, QListWidget, QListWidgetItem, QCheckBox,
         QComboBox, QFileDialog, QMessageBox, QGroupBox, QSpinBox, QProgressBar,
-        QSplitter, QAbstractItemView, QTextEdit,
+        QSplitter, QAbstractItemView, QTextEdit, QMenu, QAction,
     )
     from PySide2.QtCore import Qt, QSize, QTimer
     from PySide2.QtGui import QPixmap, QImage, QFont, QColor
@@ -22,10 +22,10 @@ except ImportError:
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
         QPushButton, QLabel, QLineEdit, QListWidget, QListWidgetItem, QCheckBox,
         QComboBox, QFileDialog, QMessageBox, QGroupBox, QSpinBox, QProgressBar,
-        QSplitter, QAbstractItemView, QTextEdit,
+        QSplitter, QAbstractItemView, QTextEdit, QMenu,
     )
     from PySide6.QtCore import Qt, QSize, QTimer
-    from PySide6.QtGui import QPixmap, QImage, QFont, QColor
+    from PySide6.QtGui import QPixmap, QImage, QFont, QColor, QAction
     QT = "PySide6"
 
 from PIL import Image
@@ -38,6 +38,7 @@ except ImportError:
 from .core import (
     EXTS, OUT_DIR, STYLES, POSITIONS, TEMPLATES, GPS_FORMATS,
     read_exif_info, render_watermark, ThumbnailCache,
+    load_places, save_places,
 )
 
 
@@ -74,6 +75,7 @@ class WatermarkApp(QMainWindow):
         self.records = {}      # path -> dict(dt, gps, place, exif)
         self.current = None
         self._loading = False  # 切图加载输入框期间屏蔽回写，防止空值覆盖已读出的数据
+        self._burning = False  # 烧录进行中：禁止导入/清空/删除（防止边遍历边改字典崩溃）
         self.thumb_cache = ThumbnailCache()  # 带内存上限的 LRU 缩略图缓存
         self.preview_timer = QTimer(self)          # 输入防抖：连续输入只渲染一次
         self.preview_timer.setSingleShot(True)
@@ -106,6 +108,8 @@ class WatermarkApp(QMainWindow):
         lv.addWidget(QLabel("照片列表（单击可编辑右侧）"))
         self.list_widget = QListWidget()
         self.list_widget.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.list_widget.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list_widget.customContextMenuRequested.connect(self.show_list_menu)
         self.list_widget.currentItemChanged.connect(self.on_select)
         lv.addWidget(self.list_widget)
         splitter.addWidget(left)
@@ -141,6 +145,20 @@ class WatermarkApp(QMainWindow):
             b = QPushButton(btn_text)
             b.clicked.connect(lambda _, e=edit: self.apply_all(e))
             form.addWidget(b, i, 2)
+        # 常用地址：下拉引用 + 存为常用（地点+坐标成对保存、成对引用）
+        form.addWidget(QLabel("常用地址"), 3, 0)
+        place_row = QHBoxLayout()
+        self.cb_places = QComboBox()
+        self.reload_places()
+        self.cb_places.activated.connect(self.on_pick_place)
+        place_row.addWidget(self.cb_places, 1)
+        self.btn_place_save = QPushButton("存为常用")
+        self.btn_place_save.clicked.connect(self.save_current_place)
+        place_row.addWidget(self.btn_place_save)
+        self.btn_place_del = QPushButton("删除")
+        self.btn_place_del.clicked.connect(self.delete_place)
+        place_row.addWidget(self.btn_place_del)
+        form.addLayout(place_row, 3, 1, 1, 2)
         rv.addWidget(gb)
 
         gs = QGroupBox("水印样式（模仿水印相机 App）")
@@ -197,12 +215,97 @@ class WatermarkApp(QMainWindow):
 
     # ---- 数据操作 ----
     def choose_files(self):
+        if self._burning:
+            QMessageBox.information(self, "请稍候", "正在烧录，完成后才能继续添加。")
+            return
         paths, _ = QFileDialog.getOpenFileNames(
             self, "选择照片（可多选）", "", "图片 (*.jpg *.jpeg *.png *.bmp *.tif *.tiff *.webp)")
         if paths:
             self.add_paths(paths)
 
+    # ---- 照片列表右键菜单 ----
+    def show_list_menu(self, pos):
+        """照片列表右键菜单：从列表移除 / 打开所在文件夹 / 查看文件信息。"""
+        item = self.list_widget.itemAt(pos)
+        menu = QMenu(self)
+        if item is not None:
+            p = item.data(Qt.UserRole)
+            act_remove = menu.addAction("从列表移除")
+            act_open = menu.addAction("打开所在文件夹")
+            act_info = menu.addAction("文件信息")
+        else:
+            p = None
+            act_remove = act_open = act_info = None
+        act_add = menu.addAction("添加照片…")
+        act_clear = menu.addAction("清空列表")
+        chosen = menu.exec_(self.list_widget.mapToGlobal(pos))
+        if chosen is None:
+            return
+        if chosen is act_remove:
+            self.remove_current()
+        elif chosen is act_open and p:
+            self.open_in_explorer(p)
+        elif chosen is act_info and p:
+            self.show_file_info(p)
+        elif chosen is act_add:
+            self.choose_files()
+        elif chosen is act_clear:
+            self.clear_all()
+
+    def remove_current(self):
+        """从列表移除当前照片（不动硬盘上的文件）。"""
+        if self._burning:
+            QMessageBox.information(self, "请稍候", "正在烧录，完成后才能移除。")
+            return
+        row = self.list_widget.currentRow()
+        if row < 0:
+            return
+        item = self.list_widget.takeItem(row)  # 从列表移除
+        p = item.data(Qt.UserRole)
+        self._keys.pop(_normkey(p), None)
+        self.records.pop(p, None)
+        self.thumb_cache._store.pop(p, None)  # 连缓存一起清
+        # 重新选中相邻项，让编辑框立即切过去
+        row = min(row, self.list_widget.count() - 1)
+        self.list_widget.setCurrentRow(max(row, 0))
+        self.lbl_count.setText("共 %d 张" % len(self.records))
+        if not self.records:
+            self.current = None
+            self.preview.setText("选择照片后显示预览")
+            self.lbl_count.setText("尚未选择照片")
+
+    def open_in_explorer(self, path):
+        """在资源管理器中定位该照片。"""
+        try:
+            if hasattr(os, "startfile"):
+                import subprocess
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+            else:
+                import subprocess
+                subprocess.Popen(["xdg-open", os.path.dirname(path)])
+        except Exception as e:
+            QMessageBox.warning(self, "无法打开", "打开失败：%s" % e)
+
+    def show_file_info(self, path):
+        """弹出照片文件信息：路径 / 大小 / 修改时间 / 读取到的 EXIF。"""
+        try:
+            size = os.path.getsize(path)
+            mtime = os.path.getmtime(path)
+            import datetime as _dt
+            mtime_s = _dt.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S")
+        except OSError:
+            QMessageBox.warning(self, "无法读取", "读取文件信息失败：%s" % path)
+            return
+        r = self.records.get(path, {})
+        size_h = "%.1f MB" % (size / 1048576.0) if size >= 1048576 else "%.0f KB" % (size / 1024.0)
+        msg = ("文件：%s\n大小：%s\n修改时间：%s\n\n拍摄时间：%s\n经纬度：%s\n地点：%s"
+               % (path, size_h, mtime_s, r.get("dt", ""), r.get("gps", ""), r.get("place", "")))
+        QMessageBox.information(self, "文件信息", msg)
+
     def choose_dir(self):
+        if self._burning:
+            QMessageBox.information(self, "请稍候", "正在烧录，完成后才能继续添加。")
+            return
         d = QFileDialog.getExistingDirectory(self, "选择照片文件夹")
         if not d:
             return
@@ -249,6 +352,8 @@ class WatermarkApp(QMainWindow):
             QMessageBox.warning(self, "无法打开", "打开失败：%s" % e)
 
     def add_paths(self, paths):
+        if self._burning:  # 烧录期间禁止任何导入（防止遍历时数据被改）
+            return 0
         added = 0
         for p in paths:
             # 去重键用 normcase：Windows 上 'A.JPG' 与 'a.jpg' 是同一文件
@@ -269,6 +374,9 @@ class WatermarkApp(QMainWindow):
             self.ed_out.setText(self.default_out_dir())
 
     def clear_all(self):
+        if self._burning:
+            QMessageBox.information(self, "请稍候", "正在烧录，完成后才能清空。")
+            return
         self.records.clear()
         self._keys.clear()
         self.thumb_cache.clear()
@@ -332,6 +440,67 @@ class WatermarkApp(QMainWindow):
                          r["gps"] if edit is self.ed_gps else r["place"])
         self.refresh_preview()
         self.lbl_status.setText("已应用到全部 %d 张" % len(self.records))
+
+    # ---- 常用地址（可引用的地点 + 坐标）----
+    def reload_places(self):
+        """从磁盘重读常用地址库，刷新下拉。"""
+        self.places = load_places()
+        self.cb_places.clear()
+        if self.places:
+            for name, _place, _gps in self.places:
+                self.cb_places.addItem(name)
+        else:
+            self.cb_places.addItem("（暂无，点「存为常用」添加）")
+
+    def on_pick_place(self, index):
+        """下拉选中一条常用地址 → 地点、经纬度一起填入当前照片。"""
+        if not self.places or not (0 <= index < len(self.places)):
+            return
+        name, place, gps = self.places[index]
+        # 先填 GPS 再填地点：都触发 on_field_changed，save_current 只覆盖当前张
+        self.ed_gps.setText(gps)
+        self.ed_place.setText(place or name)
+        self.lbl_status.setText("已引用常用地址：%s" % name)
+
+    def save_current_place(self):
+        """把当前 地点+经纬度 存为常用地址（名称自动取地点前 12 字）。"""
+        place = self.ed_place.text().strip()
+        gps = self.ed_gps.text().strip()
+        if not place and not gps:
+            QMessageBox.information(self, "提示", "地点和经纬度都是空的，没有可保存的内容。")
+            return
+        name = place[:12] if place else gps
+        # 重名则覆盖更新
+        self.places = [x for x in load_places() if x[0] != name]
+        self.places.append((name, place, gps))
+        self.places.sort(key=lambda x: x[0])
+        try:
+            save_places(self.places)
+        except Exception as e:
+            QMessageBox.warning(self, "保存失败", "写入常用地址库失败：%s" % e)
+            return
+        self.reload_places()
+        # 选中刚存的那条
+        idx = self.cb_places.findText(name)
+        if idx >= 0:
+            self.cb_places.setCurrentIndex(idx)
+        self.lbl_status.setText("已存为常用地址：%s" % name)
+
+    def delete_place(self):
+        """删除选中的常用地址。"""
+        idx = self.cb_places.currentIndex()
+        if not self.places or not (0 <= idx < len(self.places)):
+            QMessageBox.information(self, "提示", "没有可删除的常用地址。")
+            return
+        name = self.places[idx][0]
+        del self.places[idx]
+        try:
+            save_places(self.places)
+        except Exception as e:
+            QMessageBox.warning(self, "删除失败", "写入常用地址库失败：%s" % e)
+            return
+        self.reload_places()
+        self.lbl_status.setText("已删除常用地址：%s" % name)
 
     def get_thumb(self, path, max_side=1120):
         """取缩略图并缓存：draft 让 JPEG 解码时直接降采样，比全尺寸解码再缩放快很多。"""
@@ -403,9 +572,15 @@ class WatermarkApp(QMainWindow):
         used_names = set()
         total = len(self.records)
         self.progress.setRange(0, total)
+        self._burning = True        # 烧录期间禁止导入/清空/移除
+        self.btn_run.setEnabled(False)
+        self.btn_files.setEnabled(False)
+        self.btn_dir.setEnabled(False)
+        self.btn_clear.setEnabled(False)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            for i, (p, r) in enumerate(self.records.items(), 1):
+            items = list(self.records.items())  # 快照：processEvents 期间列表可能被查看，遍历必须稳定
+            for i, (p, r) in enumerate(items, 1):
                 self.progress.setValue(i)
                 self.lbl_status.setText("处理 %d/%d" % (i, total))
                 QApplication.processEvents()
@@ -451,6 +626,11 @@ class WatermarkApp(QMainWindow):
                         except OSError:
                             pass
         finally:
+            self._burning = False
+            self.btn_run.setEnabled(True)
+            self.btn_files.setEnabled(True)
+            self.btn_dir.setEnabled(True)
+            self.btn_clear.setEnabled(True)
             QApplication.restoreOverrideCursor()
 
         self.refresh_preview()

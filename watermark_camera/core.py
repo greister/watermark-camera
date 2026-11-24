@@ -6,6 +6,8 @@ GUI 层（gui.py）负责窗口与交互，本模块不 import 任何 Qt 组件�
 """
 import os
 import re
+import sys
+import json
 import datetime
 from functools import lru_cache
 
@@ -20,10 +22,49 @@ __all__ = [
     "EXTS", "OUT_DIR", "STYLES", "POSITIONS", "TEMPLATES", "GPS_FORMATS",
     "parse_datetime", "format_gps", "gps_to_dms", "make_lines",
     "read_exif_info", "render_watermark", "load_font", "ThumbnailCache",
+    "default_places_path", "load_places", "save_places",
 ]
 
 EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
 OUT_DIR = "已加水印"
+
+
+# ---------- 常用地址库（可引用的地点 + 坐标） ----------
+
+def default_places_path():
+    """常用地址库的存放位置：用户目录下固定文件，跨会话保留。"""
+    if hasattr(sys, "frozen"):  # PyInstaller 打包后放 exe 同目录，绿色便携
+        return os.path.join(os.path.dirname(sys.executable), "常用地址.json")
+    home = os.path.expanduser("~")
+    return os.path.join(home, ".watermark_camera_places.json")
+
+
+def load_places(path=None):
+    """读取常用地址库。返回 [(名称, 地点, 经纬度), ...]；文件不存在/损坏返回 []。"""
+    p = path or default_places_path()
+    if not os.path.exists(p):
+        return []
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            out = []
+            for item in data:
+                if isinstance(item, (list, tuple)) and len(item) == 3:
+                    out.append((str(item[0]), str(item[1]), str(item[2])))
+            return out
+    except Exception:
+        pass  # 损坏时不抛异常，当作空库
+    return []
+
+
+def save_places(places, path=None):
+    """保存常用地址库。places 为 [(名称, 地点, 经纬度), ...]。"""
+    p = path or default_places_path()
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump([list(x) for x in places], f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)  # 原子替换，不会写坏已有库
 
 # 水印配色：名称 -> (文字RGB, 底条RGBA, 描边RGB 或 None)
 STYLES = {
