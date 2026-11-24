@@ -1,0 +1,59 @@
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build-win7:
+    # 打标签（如 v1.0.0）触发：Python 3.8 + PyInstaller 5.13.2 → Win7 兼容单文件 exe
+    name: 构建 Win7 兼容单文件版
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+
+      - name: 安装依赖（版本钉死，保证 Win7 兼容）
+        run: |
+          python -m pip install --upgrade pip
+          pip install Pillow piexif PySide2==5.15.2.1 PyInstaller==5.13.2
+
+      - name: 打包单文件 exe
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed ^
+            --name 水印相机 ^
+            --hidden-import piexif ^
+            watermark_camera/__main__.py
+
+      - name: 冒烟测试（能启动即算过）
+        shell: cmd
+        run: |
+          start /wait "" dist\水印相机.exe || exit /b 1
+          echo smoke OK
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: watermark-camera-win7-x64
+          path: dist/*.exe
+
+  release:
+    needs: build-win7
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载产物
+        uses: actions/download-artifact@v4
+        with:
+          name: watermark-camera-win7-x64
+          path: dist
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.exe
+          generate_release_notes: true

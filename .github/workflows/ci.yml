@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    name: 测试 (Python ${{ matrix.python-version }} @ ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python-version: ["3.8", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install Pillow piexif PySide6 pytest
+
+      - name: 安装中文字体（Linux 预览渲染用）
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fonts-wqy-zenhei
+
+      - name: 运行测试（无头模式）
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests/ -v --tb=short
+
+      - name: 导入自检（仅核心层，验证打包入口可用）
+        run: python -c "from watermark_camera.core import render_watermark; print('core import OK')"
+
+  py38-compat:
+    # 语法级兼容：用 py38 的编译器检查全部源码（不执行）
+    name: Python 3.8 语法兼容
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+      - name: 编译检查（语法必须在 3.8 下合法）
+        run: |
+          python -m py_compile watermark_camera/*.py tests/*.py
+          echo "syntax OK for py38"
