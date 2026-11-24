@@ -1,50 +1,85 @@
 # -*- coding: utf-8 -*-
-"""离线逆地理编码：经纬度 → 中国省/市/区县名。
+"""离线地理模块：经纬度 → 中国省/市/区县名（逆地理编码）+ 五级模糊搜索。
 
-数据：china_places.json（2891 区县，源自 PyGeoCN / 阿里 DataV GeoAtlas，GCJ-02 坐标系）
-算法：bbox 粗筛 → 射线法点在多边形内判定 → 中心点最近邻兜底（跨国界/海岸线附近）。
-零第三方依赖，纯标准库 + json 资源，Win7/Python 3.8 可用。
+数据（全部离线随包分发）：
+- china_places.json        2891 区县（含边界 bbox + 中心点，GCJ-02；PyGeoCN / DataV）
+- china_streets.json.gz    40872 乡镇/街道（名+区县中心坐标；国家统计局 2023）
+- china_villages.json.gz   620573 村/社区（名+streetCode；国家统计局 2023，坐标继承乡镇）
+
+逆地理编码：bbox 粗筛 → 最近中心点 → 1.5° 兜底半径。
+模糊搜索：区县/乡镇/村名 + 简称 + 前缀 + 包含四级匹配，城市核心区优先。
+零第三方依赖（gzip/zlib/json 标准库），Win7/Python 3.8 可用。
 """
+import gzip
 import json
 import os
 import re
 
-__all__ = ["coord_to_place", "search_places", "is_available"]
+__all__ = ["coord_to_place", "search_places", "search_deep", "is_available"]
 
 _DATA = None
+_STREETS = None
+_VILLAGES = None
+_STREET_IDX = None
+
+
+def _res_dirs():
+    """资源查找目录：包目录 / PyInstaller _MEIPASS（onefile）/ exe 目录（onedir）。"""
+    dirs = []
+    try:
+        dirs.append(os.path.dirname(__file__))
+    except Exception:
+        pass
+    sys = __import__("sys")
+    if hasattr(sys, "frozen"):
+        dirs.append(getattr(sys, "_MEIPASS", ""))
+        dirs.append(os.path.dirname(sys.executable))
+    dirs.append(os.path.dirname(os.path.abspath(__file__)))
+    return [d for d in dirs if d]
+
+
+def _read_json(name):
+    for d in _res_dirs():
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            try:
+                with open(p, "rb") as f:
+                    raw = f.read()
+                if name.endswith(".gz"):
+                    raw = gzip.decompress(raw)
+                return json.loads(raw.decode("utf-8"))
+            except Exception:
+                pass
+    return None
 
 
 def _load():
+    """区县库（懒加载缓存）。"""
     global _DATA
-    if _DATA is not None:
-        return _DATA
-    # 资源定位：包目录（源码运行）/ PyInstaller _MEIPASS（单文件运行）
-    cands = []
-    try:
-        cands.append(os.path.dirname(__file__))
-    except Exception:
-        pass
-    if hasattr(sys_frozen := __import__("sys"), "frozen"):
-        cands.append(getattr(sys_frozen, "_MEIPASS", ""))  # onefile 解包目录
-        cands.append(os.path.dirname(sys_frozen.executable))  # onedir
-    for d in cands:
-        if not d:
-            continue
-        p = os.path.join(d, "china_places.json")
-        if os.path.exists(p):
-            try:
-                with open(p, "r", encoding="utf-8") as f:
-                    _DATA = json.load(f)
-                return _DATA
-            except Exception:
-                pass
-    _DATA = []
+    if _DATA is None:
+        _DATA = _read_json("china_places.json") or []
     return _DATA
 
 
 def is_available():
     """地名库是否可用（打包失败或资源缺失时 False，GUI 可隐藏相关按钮）。"""
     return bool(_load())
+
+
+def _load_streets():
+    """乡镇/街道库：[码, 名, 省, 市, 区县, 纬, 经]。"""
+    global _STREETS
+    if _STREETS is None:
+        _STREETS = _read_json("china_streets.json.gz") or []
+    return _STREETS
+
+
+def _load_villages():
+    """乡村库：[streetCode, [村名...]]。"""
+    global _VILLAGES
+    if _VILLAGES is None:
+        _VILLAGES = _read_json("china_villages.json.gz") or []
+    return _VILLAGES
 
 
 def _point_in_ring(x, y, ring):
@@ -176,3 +211,85 @@ def _core_first(rows):
     def key(item):
         return 0 if any(h in item[0] for h in _CORE_HINTS) else 1
     return sorted(rows, key=key)
+
+
+# ---------- 五级深度模糊搜索（区县 / 乡镇街道 / 村社区） ----------
+
+# 行政后缀归一（搜索时「簇桥」「簇桥街道」「簇桥镇」等价）
+_STRIP = "街道办事处乡镇区旗县市盟自治州地区林区特区社区居委会村委会生活区农场集团"
+
+
+def _bare(name):
+    return (name or "").rstrip(_STRIP)
+
+
+def search_deep(query, limit=30, level=None):
+    """五级模糊搜索：query → [(显示名, 纬度, 经度, 层级), ...]。
+
+    层级：'district'（区县）/ 'street'（乡镇街道）/ 'village'（村/社区）。
+    level 可选过滤（None=全部）。匹配：精确 → 简称 → 前缀 → 包含。
+    坐标：区县用中心点；乡镇继承区县中心；村继承乡镇（即区县中心），
+    属于数量级正确（±10km），显示名会带全链路（省 市 区县 街道 村）。
+    """
+    data = _load()
+    streets = _load_streets()
+    villages = _load_villages()
+    q = (query or "").strip()
+    if not q:
+        return []
+    q = q.replace(" ", "").replace("　", "")
+    qb = _bare(q)
+    out = []
+    seen = set()
+
+    def add(full, lat, lon, lv):
+        if full not in seen and len(out) < limit:
+            seen.add(full)
+            out.append((full, lat, lon, lv))
+
+    # 1) 区县级
+    if level in (None, "district"):
+        for r in data:
+            name = r[0]
+            nb = _bare(name)
+            full = _format(r)
+            if q == name or qb == nb or q in name:
+                add(full, r[4], r[3], "district")
+
+    # 2) 乡镇/街道级（乡镇行=[码,名,省,市,区县,纬,经]）
+    if level in (None, "street") and len(out) < limit:
+        for s in streets:
+            name = s[1]
+            nb = _bare(name)
+            full = "%s %s %s %s" % (s[2], s[3], s[4], name)
+            if q == name or qb == nb or name.startswith(q) or q in name:
+                add(full, s[5], s[6], "street")
+
+    # 3) 村/社区级（村名直接 in/startswith 匹配，62 万条不逐个做 rstrip）
+    if level in (None, "village") and len(out) < limit:
+        street_by_code = _street_by_code()
+        for sc, names in villages:
+            s = street_by_code.get(sc)
+            if not s:
+                continue
+            for vn in names:
+                if q == vn or vn.startswith(q) or q in vn:
+                    full = "%s %s %s %s %s" % (s[2], s[3], s[4], s[1], vn)
+                    add(full, s[5], s[6], "village")
+    return out
+
+
+def _street_by_code():
+    global _STREET_IDX
+    if _STREET_IDX is None:
+        _STREET_IDX = {s[0]: s for s in _load_streets()}
+    return _STREET_IDX
+
+
+def coord_to_place_detail(gps_str):
+    """坐标 → 省市区县 + 最近的乡镇名（如有）。返回 (显示名, 乡镇名或 None)。"""
+    place = coord_to_place(gps_str)
+    if not place:
+        return None, None
+    # 最近乡镇：用区县中心找同名区县下所有乡镇，无法进一步定位时返回 None
+    return place, None

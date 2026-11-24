@@ -40,7 +40,7 @@ from .core import (
     read_exif_info, render_watermark, ThumbnailCache,
     load_places, save_places, default_places_path,
 )
-from .geo import coord_to_place, search_places, is_available as geo_available
+from .geo import coord_to_place, search_places, search_deep, is_available as geo_available
 
 try:
     import json
@@ -462,10 +462,10 @@ class WatermarkApp(QMainWindow):
             from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLineEdit as QLineEdit2
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("地名→坐标（离线搜索）")
-        dlg.resize(480, 420)
+        dlg.setWindowTitle("地名→坐标（省/市/区县/乡镇/村 全库模糊搜索）")
+        dlg.resize(560, 480)
         lay = QVBoxLayout(dlg)
-        lay.addWidget(QLabel("输入省/市/区县名（支持简称，如「成都」「东城」）："))
+        lay.addWidget(QLabel("输入任意一级行政区名或关键词（如「成都」「武侯」「簇桥」「多福巷」）："))
         edit = QLineEdit2(dlg)
         edit.setText(self.ed_place.text().strip())
         lay.addWidget(edit)
@@ -482,18 +482,20 @@ class WatermarkApp(QMainWindow):
         lay.addWidget(btns)
         results = []
 
+        _LV = {"district": "区县", "street": "乡镇/街道", "village": "村/社区"}
+
         def do_search():
             nonlocal results
             q = edit.text().strip()
-            results = search_places(q, 30) if q else []
+            results = search_deep(q, 30) if q else []
             lst.clear()
-            for name, lat, lon in results:
-                lst.addItem("%s    (%.4f, %.4f)" % (name, lat, lon))
+            for name, lat, lon, lv in results:
+                lst.addItem("[%s] %s    (%.4f, %.4f)" % (_LV.get(lv, lv), name, lat, lon))
             if results:
-                hint.setText("共 %d 条，双击或选中后点「填入」" % len(results))
+                hint.setText("共 %d 条（坐标为该行政区中心点，乡镇/村继承上级），双击或选中后点「填入」" % len(results))
                 lst.setCurrentRow(0)
             elif q:
-                hint.setText("没找到「%s」，换个关键词试试（目前收录全国区县级）" % q)
+                hint.setText("没找到「%s」，换个关键词试试（收录：2891 区县 / 4.1 万乡镇街道 / 62 万村社区）" % q)
 
         edit.textChanged.connect(lambda _t: do_search())
         edit.returnPressed.connect(lambda: lst.setFocus() if results else None)
@@ -504,7 +506,7 @@ class WatermarkApp(QMainWindow):
         row = lst.currentRow()
         if row < 0 or row >= len(results):
             return
-        name, lat, lon = results[row]
+        name, lat, lon, _lv = results[row]
         self.ed_gps.setText("%.6f, %.6f" % (lat, lon))
         self.ed_place.setText(name)
         self.lbl_status.setText("已从地名填入坐标：%s" % name)

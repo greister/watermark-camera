@@ -5,7 +5,49 @@ import json
 
 import pytest
 
-from watermark_camera.geo import coord_to_place, search_places, is_available
+class TestSearchDeep:
+    def test_district_level(self):
+        r = search_deep("武侯", 10)
+        assert any(x[0] == "四川省 成都市 武侯区" and x[3] == "district" for x in r)
+
+    def test_street_level(self):
+        r = search_deep("簇桥", 10)
+        assert r and r[0][0] == "四川省 成都市 武侯区 簇桥街道" and r[0][3] == "street"
+
+    def test_village_level(self):
+        r = search_deep("多福巷", 10)
+        assert r and r[0][3] == "village"
+        assert "东华门街道" in r[0][0] and "多福巷" in r[0][0]
+
+    def test_village_shanghai(self):
+        r = search_deep("月浦十村", 10)
+        assert r and "宝山区" in r[0][0] and "月浦镇" in r[0][0]
+
+    def test_level_filter(self):
+        assert all(x[3] == "street" for x in search_deep("武侯", 10, level="street"))
+        assert all(x[3] == "village" for x in search_deep("多福巷", 10, level="village"))
+
+    def test_fuzzy_prefix(self):
+        # 模糊：前缀匹配
+        r = search_deep("簇桥街道", 10)
+        assert any("簇桥街道" in x[0] for x in r)
+
+    def test_empty(self):
+        assert search_deep("") == []
+        assert search_deep(None) == []
+
+    def test_result_coords_usable(self):
+        # 坐标闭环：填入后能被 coord_to_place 解析
+        r = search_deep("簇桥", 5)
+        gps = "%.6f, %.6f" % (r[0][1], r[0][2])
+        back = coord_to_place(gps)
+        assert back and "武侯区" in back
+
+    def test_garbage(self):
+        assert search_deep("zzzzz999") == []
+
+
+from watermark_camera.geo import coord_to_place, search_places, search_deep, is_available
 from watermark_camera.core import parse_datetime
 
 
