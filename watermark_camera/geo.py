@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-__all__ = ["coord_to_place", "is_available"]
+__all__ = ["coord_to_place", "search_places", "is_available"]
 
 _DATA = None
 
@@ -115,3 +115,64 @@ def _format(row):
     if prov and city:
         return "%s %s %s" % (prov, city, name)
     return name
+
+
+# ---------- 地名→坐标（反向搜索） ----------
+
+def search_places(query, limit=20):
+    """地名关键词 → [(显示名, 纬度, 经度), ...]，按相关度排序。
+
+    匹配层级：区县名精确 → 区县名前缀 → 省/市/区/全名包含。
+    每条带区县中心点坐标，可直接填入经纬度框。
+    """
+    data = _load()
+    q = (query or "").strip()
+    if not data or not q:
+        return []
+    q = q.replace(" ", "").replace("　", "")
+
+    exact, prefix, contains, city_regions = [], [], [], []
+    for r in data:
+        name, prov, city, cx, cy = r[0], r[1], r[2], r[3], r[4]
+        full = _format(r)
+        lat, lon = cy, cx
+        # 去掉行政后缀比较（东城/东城区 等价）
+        name_bare = name.rstrip("区县旗市")
+        prov_bare = prov.rstrip("省市自治区壮族自治区回族维吾尔自治区")
+        city_bare = city.rstrip("市区地区盟自治州")
+        if q == name or q == name_bare or q == full.replace(" ", ""):
+            exact.append((full, lat, lon))
+        elif q == city or q == city_bare:
+            # 搜的是城市名：该市所有区县都算候选（核心区排前）
+            city_regions.append((full, lat, lon))
+        elif name.startswith(q) or name_bare.startswith(q) or (prov and q == prov_bare):
+            prefix.append((full, lat, lon))
+        elif q in full.replace(" ", "") or q in name or (city and q in city) or (prov and q in prov):
+            contains.append((full, lat, lon))
+    seen = set()
+    out = []
+    # 排序：区县名精确命中 > 市名（核心区在前）> 区县前缀 > 包含
+    for item in (exact + _core_first(city_regions) + prefix + contains):
+        if item[0] not in seen:
+            seen.add(item[0])
+            out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+# 常见核心/中心城区名单（市名搜索时排前）
+_CORE_HINTS = ("东城", "西城", "朝阳", "海淀", "丰台", "锦江", "青羊", "金牛", "武侯", "成华",
+               "黄浦", "徐汇", "长宁", "静安", "普陀", "虹口", "杨浦", "越秀", "荔湾", "海珠",
+               "天河", "白云", "南山", "福田", "罗湖", "宝安", "鼓楼", "玄武", "秦淮", "姑苏",
+               "渝中", "江岸", "芙蓉", "天心", "岳麓", "五华", "盘龙", "莲湖", "碑林", "雁塔",
+               "上城", "拱墅", "西湖", "滨江", "下城", "江干", "东城", "西城", "和平", "河西",
+               "河东", "河北", "红桥", "南开", "长宁", "蜀山", "庐阳", "包河", "瑶海", "镜湖",
+               "崇川", "亭湖", "梁溪", "锡山", "惠山", "龙沙", "思明", "湖里", "东湖", "武昌",
+               "洪山", "江汉", "硚口", "滨江", "芝罘", "市南", "市北", "李沧", "城阳", "锦江")
+
+def _core_first(rows):
+    """把名字含核心区关键词的排前面（搜城市时优先给市中心，而不是远郊区县）。"""
+    def key(item):
+        return 0 if any(h in item[0] for h in _CORE_HINTS) else 1
+    return sorted(rows, key=key)

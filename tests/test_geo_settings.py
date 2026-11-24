@@ -5,8 +5,51 @@ import json
 
 import pytest
 
-from watermark_camera.geo import coord_to_place, is_available
+from watermark_camera.geo import coord_to_place, search_places, is_available
 from watermark_camera.core import parse_datetime
+
+
+class TestSearchPlaces:
+    def test_exact_district(self):
+        r = search_places("东城区", 5)
+        assert r and r[0][0] == "北京市 东城区"
+        assert abs(r[0][1] - 39.90) < 0.1 and abs(r[0][2] - 116.41) < 0.1
+
+    def test_bare_name(self):
+        r = search_places("东城", 5)
+        assert r and r[0][0] == "北京市 东城区"
+
+    def test_city_returns_regions(self):
+        r = search_places("成都", 10)
+        assert len(r) >= 5
+        assert all("成都市" in x[0] for x in r)
+
+    def test_city_core_first(self):
+        # 搜市名时核心区应排前（锦江/青羊/金牛/武侯 任一进前 3）
+        r = search_places("成都", 10)
+        top3 = "".join(x[0] for x in r[:3])
+        assert any(k in top3 for k in ("锦江", "青羊", "金牛", "武侯"))
+
+    def test_province(self):
+        r = search_places("广东", 10)
+        assert r and all("广东省" in x[0] for x in r)
+
+    def test_no_result_garbage(self):
+        assert search_places("zzzzzz") == []
+
+    def test_empty_query(self):
+        assert search_places("") == []
+        assert search_places(None) == []
+
+    def test_limit(self):
+        assert len(search_places("广东", 5)) <= 5
+
+    def test_coord_format(self):
+        # 结果坐标应能被 coord_to_place 的解析接受（闭环）
+        r = search_places("武侯", 3)
+        gps = "%.6f, %.6f" % (r[0][1], r[0][2])
+        back = coord_to_place(gps)
+        assert back and "武侯区" in back
 
 
 class TestGeo:

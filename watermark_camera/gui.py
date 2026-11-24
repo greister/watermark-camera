@@ -40,7 +40,7 @@ from .core import (
     read_exif_info, render_watermark, ThumbnailCache,
     load_places, save_places, default_places_path,
 )
-from .geo import coord_to_place, is_available as geo_available
+from .geo import coord_to_place, search_places, is_available as geo_available
 
 try:
     import json
@@ -219,6 +219,11 @@ class WatermarkApp(QMainWindow):
         self.btn_geo.setEnabled(geo_available())
         self.btn_geo.clicked.connect(self.fill_place_from_gps)
         geo_row.addWidget(self.btn_geo)
+        self.btn_place_search = QPushButton("地名→坐标")
+        self.btn_place_search.setToolTip("输入地名关键词搜索，选中后自动填入经纬度和地点（离线）")
+        self.btn_place_search.setEnabled(geo_available())
+        self.btn_place_search.clicked.connect(self.open_place_search)
+        geo_row.addWidget(self.btn_place_search)
         self.chk_auto_geo = QCheckBox("导入时自动")
         self.chk_auto_geo.setToolTip("导入照片后：地点为空且经纬度有效时，自动反查地名填入")
         geo_row.addWidget(self.chk_auto_geo)
@@ -444,6 +449,66 @@ class WatermarkApp(QMainWindow):
             return
         self.ed_place.setText(place)
         self.lbl_status.setText("已反查地名：%s" % place)
+
+    # ---- 地名→坐标（离线搜索弹窗） ----
+    def open_place_search(self):
+        """弹窗搜地名：输入关键词 → 候选列表 → 双击/确定 填入经纬度+地点。"""
+        if not geo_available():
+            QMessageBox.information(self, "提示", "地名库不可用。")
+            return
+        if QT == "PySide2":
+            from PySide2.QtWidgets import QDialog, QDialogButtonBox, QLineEdit as QLineEdit2
+        else:
+            from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLineEdit as QLineEdit2
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("地名→坐标（离线搜索）")
+        dlg.resize(480, 420)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel("输入省/市/区县名（支持简称，如「成都」「东城」）："))
+        edit = QLineEdit2(dlg)
+        edit.setText(self.ed_place.text().strip())
+        lay.addWidget(edit)
+        lst = QListWidget(dlg)
+        lay.addWidget(lst, 1)
+        hint = QLabel("")
+        hint.setStyleSheet("color:#888;")
+        lay.addWidget(hint)
+        btns = QDialogButtonBox()
+        btns.addButton("填入", btns.AcceptRole)
+        btns.addButton("取消", btns.RejectRole)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+        results = []
+
+        def do_search():
+            nonlocal results
+            q = edit.text().strip()
+            results = search_places(q, 30) if q else []
+            lst.clear()
+            for name, lat, lon in results:
+                lst.addItem("%s    (%.4f, %.4f)" % (name, lat, lon))
+            if results:
+                hint.setText("共 %d 条，双击或选中后点「填入」" % len(results))
+                lst.setCurrentRow(0)
+            elif q:
+                hint.setText("没找到「%s」，换个关键词试试（目前收录全国区县级）" % q)
+
+        edit.textChanged.connect(lambda _t: do_search())
+        edit.returnPressed.connect(lambda: lst.setFocus() if results else None)
+        do_search()
+        lst.itemDoubleClicked.connect(lambda _item: dlg.accept())
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        row = lst.currentRow()
+        if row < 0 or row >= len(results):
+            return
+        name, lat, lon = results[row]
+        self.ed_gps.setText("%.6f, %.6f" % (lat, lon))
+        self.ed_place.setText(name)
+        self.lbl_status.setText("已从地名填入坐标：%s" % name)
+
 
     def _auto_geo(self, r):
         """导入时：地点空 + 坐标有效 → 自动反查填入。"""
