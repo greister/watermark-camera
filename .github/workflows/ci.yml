@@ -59,5 +59,4 @@ jobs:
           python-version: "3.8"
       - name: 编译检查（语法必须在 3.8 下合法）
         run: |
-          python -m py_compile watermark_camera/*.py tests/*.py
-          echo "syntax OK for py38"
+          python -c "import glob, py_compile; [py_compile.compile(p, doraise=True) for p in glob.glob('watermark_camera/*.py') + glob.glob('tests/*.py')]; print('syntax OK for py38')"
