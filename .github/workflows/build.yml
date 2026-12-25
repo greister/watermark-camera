@@ -28,7 +28,7 @@ jobs:
       - name: 打包单文件 exe
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name 水印相机 --hidden-import piexif --add-data "watermark_camera/china_places.json;." --add-data "watermark_camera/china_streets.json.gz;." --add-data "watermark_camera/china_villages.json.gz;." watermark_camera/__main__.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name WatermarkCamera --hidden-import piexif --add-data "watermark_camera/china_places.json;." --add-data "watermark_camera/china_streets.json.gz;." --add-data "watermark_camera/china_villages.json.gz;." watermark_camera/__main__.py
 
       - name: 冒烟测试（能启动即算过）
         shell: pwsh
