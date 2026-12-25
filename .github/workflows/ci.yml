@@ -14,6 +14,10 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
         python-version: ["3.8", "3.12"]
+        exclude:
+          # Ubuntu 26.04 镜像已不提供 Python 3.8；Win7 兼容栈本身以 Windows 为目标
+          - os: ubuntu-latest
+            python-version: "3.8"
 
     steps:
       - uses: actions/checkout@v4
@@ -28,9 +32,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install Pillow piexif PySide6 pytest
 
-      - name: 安装中文字体（Linux 预览渲染用）
+      - name: 安装中文字体与 Qt 运行库（Linux 无头测试用）
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y fonts-wqy-zenhei
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-wqy-zenhei libegl1 libgl1 libxkbcommon-x11-0 \
+            libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xfixes0 libxcb-xkb1
 
       - name: 运行测试（无头模式）
         env:
@@ -43,7 +51,7 @@ jobs:
   py38-compat:
     # 语法级兼容：用 py38 的编译器检查全部源码（不执行）
     name: Python 3.8 语法兼容
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
