@@ -48,7 +48,11 @@ python -m pytest tests/ -v
 
 ```bash
 pip install PyInstaller==5.13.2
-pyinstaller --noconfirm --clean --onefile --windowed --name 水印相机 --hidden-import piexif watermark_camera/__main__.py
+pyinstaller --noconfirm --clean --onefile --windowed --name 水印相机 --hidden-import piexif \
+  --add-data "watermark_camera/china_places.json:." \
+  --add-data "watermark_camera/china_streets.json.gz:." \
+  --add-data "watermark_camera/china_villages.json.gz:." \
+  watermark_camera/__main__.py
 ```
 
 推送 `v*` 标签会自动触发 GitHub Actions 构建并发布 Release。
