@@ -29,10 +29,15 @@ jobs:
             watermark_camera/__main__.py
 
       - name: 冒烟测试（能启动即算过）
-        shell: cmd
+        shell: pwsh
         run: |
-          start /wait "" dist\水印相机.exe || exit /b 1
-          echo smoke OK
+          $exe = Get-ChildItem dist\*.exe | Select-Object -First 1
+          if (-not $exe) { throw "No exe found in dist" }
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 3
+          if ($p.HasExited) { throw "Process exited early with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "smoke OK: $($exe.Name)"
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4

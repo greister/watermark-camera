@@ -17,10 +17,21 @@ Windows 7 离线可用（Python 3.8 + PySide2/Qt5 + PyInstaller 5.13.2）。
 
 ## 运行
 
+**Python 3.8（Win7 兼容栈，推荐）**：
+
 ```bash
 pip install -r requirements.txt
 python -m watermark_camera
 ```
+
+**Python 3.9+（现代系统）**：`PySide2==5.15.2.1` 不支持 3.9+，请改用 PySide6：
+
+```bash
+pip install Pillow piexif PySide6
+python -m watermark_camera
+```
+
+GUI 层 PySide2 优先、PySide6 兜底；核心层（`core.py` / `geo.py`）只依赖 Pillow 与 piexif。
 
 ## 测试
 
@@ -49,6 +60,15 @@ pyinstaller --noconfirm --clean --onefile --windowed --name 水印相机 --hidde
 - **切图数据保留**：`setText` 逐个触发 `textChanged` 回写，加载期间需 `_loading` 标志屏蔽。
 - **PyInstaller 中文路径**：venv/workpath 含中文时 Qt hook 会把路径编码成 `????` 导致打包失败，必须纯英文路径全新 venv。
 - **缩略图缓存**：带内存预算的 LRU（约 256MB），导入数千张也不会内存耗尽。
+
+## 版权与制作者
+
+- **制作者**：greister
+- **版权**：Copyright (c) 2026 greister
+- **许可证**：MIT License（见 [LICENSE](LICENSE)），可自由使用、修改与分发，请保留版权声明
+- **数据来源**：PyGeoCN（区县级边界）、国家统计局 2023 行政区划代码（乡镇街道 / 村社区）
+
+软件内「关于」按钮可查看完整的版权 / 制作者 / 许可证 / 技术栈信息。
 
 ## License
 

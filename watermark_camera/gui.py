@@ -48,6 +48,14 @@ except ImportError:
     json = None
 
 
+# ---- 版权与制作者信息 ----
+APP_NAME = "水印相机（桌面版）"
+APP_VERSION = "1.0.0"
+APP_AUTHOR = "greister"
+APP_COPYRIGHT = "Copyright (c) 2026 greister"
+APP_LICENSE = "MIT License"
+
+
 def _settings_path():
     import os
     import sys
@@ -103,7 +111,7 @@ def pil_to_qpixmap(img, max_w=560, max_h=420):
 class WatermarkApp(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("水印相机（桌面版）— 时间 / 经纬度 / 地点")
+        self.setWindowTitle("%s v%s — 时间 / 经纬度 / 地点" % (APP_NAME, APP_VERSION))
         self.resize(1180, 760)
         self._keys = {}        # normkey -> 原始 path（导入去重）
         self.records = {}      # path -> dict(dt, gps, place, exif)
@@ -158,7 +166,9 @@ class WatermarkApp(QMainWindow):
         self.btn_files = QPushButton("选择照片…")
         self.btn_dir = QPushButton("选择文件夹…")
         self.btn_clear = QPushButton("清空列表")
-        for b in (self.btn_files, self.btn_dir, self.btn_clear):
+        self.btn_about = QPushButton("关于")
+        self.btn_about.clicked.connect(self.show_about)
+        for b in (self.btn_files, self.btn_dir, self.btn_clear, self.btn_about):
             bar.addWidget(b)
         bar.addStretch(1)
         self.lbl_count = QLabel("尚未选择照片")
@@ -296,6 +306,26 @@ class WatermarkApp(QMainWindow):
         self.btn_dir.clicked.connect(self.choose_dir)
         self.btn_clear.clicked.connect(self.clear_all)
         self.btn_run.clicked.connect(self.run)
+
+    # ---- 关于 / 版权 ----
+    def show_about(self):
+        """显示版权、制作者、许可证、技术栈与致谢。"""
+        text = (
+            "<h2>水印相机（桌面版）</h2>"
+            "<p>版本：<b>%s</b>　　制作者：<b>%s</b></p>"
+            "<p>%s</p>"
+            "<p>许可证：<b>%s</b>，可自由使用、修改与分发，请保留版权声明。</p>"
+            "<hr>"
+            "<p><b>功能</b>：照片 EXIF 拍摄时间 / GPS 经纬度 / 地点水印烧录；"
+            "坐标↔地名离线互查（省 / 市 / 区县 / 乡镇 / 村五级，62 万地名）；"
+            "常用地址库；批量烧录，原图字节完全不变。</p>"
+            "<p><b>技术栈</b>：Python 3.8+ / PySide2(Qt5) / Pillow / piexif；"
+            "Win7 兼容，完全离线，不联网、不上传。</p>"
+            "<p><b>数据来源</b>：PyGeoCN（区县边界）、国家统计局 2023 行政区划代码"
+            "（乡镇街道 / 村社区）。</p>"
+            "<p><b>开源地址</b>：GitHub（greister/watermark-camera）· MIT License</p>"
+        ) % (APP_VERSION, APP_AUTHOR, APP_COPYRIGHT, APP_LICENSE)
+        QMessageBox.about(self, "关于 水印相机", text)
 
     # ---- 数据操作 ----
     def choose_files(self):
